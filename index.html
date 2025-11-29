@@ -1,0 +1,124 @@
+/**
+ * 설정값
+ * 아래 ID들을 본인의 구글 드라이브 폴더 ID와 스프레드시트 ID로 변경하세요.
+ */
+const SPREADSHEET_ID = '여기에_스프레드시트_ID_입력'; 
+const UPLOAD_FOLDER_ID = '여기에_파일업로드_폴더_ID_입력';
+
+/**
+ * 웹 앱 접속 시 index.html을 반환
+ */
+function doGet() {
+  return HtmlService.createTemplateFromFile('index')
+    .evaluate()
+    .setTitle('민음사 소설 서평 공유')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/**
+ * HTML 파일 내에서 다른 HTML 파일을 include 하기 위한 함수
+ */
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+
+/**
+ * [Book_List] 시트에서 도서 목록 가져오기 (드롭다운용)
+ */
+function getBookList() {
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  const sheet = ss.getSheetByName('Book_List');
+  // 헤더 제외하고 데이터만 가져옴 (A열: 도서명)
+  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+  return data.flat().filter(String); // 1차원 배열로 변환 및 빈값 제거
+}
+
+/**
+ * [DB] 및 [Book_List] 데이터를 결합하여 갤러리 데이터 반환
+ * 썸네일 이미지를 위해 Book_List의 C열을 참조합니다.
+ */
+function getGalleryData() {
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  
+  // 1. 도서 커버 이미지 매핑 정보 생성 (Book_List)
+  const bookSheet = ss.getSheetByName('Book_List');
+  const bookData = bookSheet.getRange(2, 1, bookSheet.getLastRow() - 1, 3).getValues(); 
+  // bookData 구조: [도서명, 저자, 이미지URL]
+  
+  const coverMap = {};
+  bookData.forEach(row => {
+    coverMap[row[0]] = row[2]; // Key: 도서명, Value: 이미지URL
+  });
+
+  // 2. 제출된 데이터 가져오기 (DB)
+  const dbSheet = ss.getSheetByName('DB');
+  const lastRow = dbSheet.getLastRow();
+  
+  if (lastRow < 2) return []; // 데이터가 없으면 빈 배열 반환
+
+  // 타임스탬프 | 학번 | 이름 | 도서명 | 창작유형 | 요약 | 인상깊은 문장 | 내용(텍스트) | 파일 URL
+  const dbData = dbSheet.getRange(2, 1, lastRow - 1, 9).getValues();
+  
+  // 3. 데이터 가공 및 반환 (최신순 정렬)
+  const galleryData = dbData.map(row => {
+    return {
+      timestamp: row[0],
+      studentId: row[1],
+      name: row[2],
+      bookTitle: row[3],
+      type: row[4],
+      summary: row[5],
+      quote: row[6],
+      content: row[7],
+      fileUrl: row[8],
+      coverUrl: coverMap[row[3]] || 'https://via.placeholder.com/150?text=No+Image' // 매핑된 커버가 없으면 대체 이미지
+    };
+  }).reverse(); // 최신순
+
+  return galleryData;
+}
+
+/**
+ * 폼 제출 처리 (파일 업로드 및 데이터 저장)
+ */
+function processForm(formObject) {
+  try {
+    const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+    const dbSheet = ss.getSheetByName('DB');
+    
+    // 파일 처리
+    let fileUrl = '';
+    // formObject.fileUpload는 input type="file"의 name 속성값
+    // 파일이 있고(size > 0), 유형이 서평(글)이 아닌 경우에만 업로드 수행
+    if (formObject.createType !== '서평(글)' && formObject.fileUpload && formObject.fileUpload.length > 0) {
+      const folder = DriveApp.getFolderById(UPLOAD_FOLDER_ID);
+      const blob = formObject.fileUpload;
+      const file = folder.createFile(blob);
+      file.setName(`${formObject.studentId}_${formObject.studentName}_${formObject.bookTitle}_${file.getName()}`);
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); // 링크 공유 허용
+      fileUrl = file.getUrl();
+    }
+
+    // 텍스트 내용 처리 (서평이 아니면 빈칸 처리)
+    const textContent = (formObject.createType === '서평(글)') ? formObject.reviewContent : '';
+
+    // 데이터 저장
+    // 타임스탬프 | 학번 | 이름 | 도서명 | 창작유형 | 요약 | 인상깊은 문장 | 내용(텍스트) | 파일 URL
+    dbSheet.appendRow([
+      new Date(),
+      formObject.studentId,
+      formObject.studentName,
+      formObject.bookSelect,
+      formObject.createType,
+      formObject.summary,
+      formObject.quote,
+      textContent,
+      fileUrl
+    ]);
+
+    return { success: true };
+
+  } catch (error) {
+    return { success: false, error: error.toString() };
+  }
+}
